@@ -39,15 +39,21 @@ depth, shows how it will look when shared, and diffs the version you're
 building against the one that's already live.</p>
 
 <img class="hero" src="social-preview.png" width="1600" height="800"
-     alt="The Scorly popup open over a blog post, showing an overall score of 94 with bars for Technical, Content, Perf, Schema, Security, Mobile, Accessibility, AI Visibility and E-E-A-T.">
-<p class="caption">One score, nine categories, and the checks underneath each one.</p>
+     alt="A browser window with a blog post on the left and Scorly docked in the sidebar on the right, showing the page is indexable, an overall score and bars for Technical, Content, Perf, Schema, Security, Mobile, Accessibility, AI Visibility and E-E-A-T.">
+<p class="caption">Scorly in the sidebar: one score, nine categories, and the checks underneath each one.</p>
 
-<p>Click the icon and Scorly reads the page you're already on — no URL to paste,
-no account, no subscription. The analysis runs locally in your browser, and
-nothing is sent to a remote server. It works on <code>localhost</code> and
-private-network URLs too, where most SEO tools simply refuse to run.</p>
+<p>Click the icon and Scorly opens in your browser's sidebar and audits the page
+you're already on — no URL to paste, no account, no subscription. The analysis
+runs locally in your browser, and nothing is sent to a remote server. It works
+on <code>localhost</code> and private-network URLs too, where most SEO tools
+simply refuse to run.</p>
+
+<p>The audit stays in the sidebar while you browse. Switch tabs or follow a link
+and a <strong>Page changed</strong> bar offers to audit the new page;
+<strong>Re-audit</strong> runs the current tab again whenever you like.</p>
 
 <ul class="pills">
+  <li>Opens in the sidebar</li>
   <li>Works on localhost</li>
   <li>No account needed</li>
   <li>Private, local analysis</li>
@@ -74,6 +80,25 @@ Content, Perf, Schema, Security, Mobile, Accessibility, AI Visibility and E-E-A-
 its own bar, so you can see exactly which part of the page is dragging the
 score down. Every check is tagged pass, warn or fail with a severity, and
 rolled up into the Issues, Warnings and Passed counts on the Overview tab.</p>
+
+<h2>Says whether the page can be indexed</h2>
+<p>The Overview opens with a verdict, <em>Indexable</em> or <em>Not indexable</em>, and names
+the reason: <code>noindex</code> in the robots meta tag or an <code>X-Robots-Tag</code> header,
+a robots.txt rule that blocks the URL, a status other than 200, or a canonical
+pointing at another URL. robots.txt is matched the way Google matches it: the
+Googlebot group if there is one, the longest rule wins, and <code>Allow</code> wins a tie.</p>
+
+<h2>Follows the signals instead of only reading them</h2>
+<p>Scorly requests what the page's tags point at and checks they hold up: the
+canonical URL answers 200 without redirecting and isn't <code>noindex</code>; each
+<code>hreflang</code> alternate links back; the page is listed in the sitemap, sitemap
+indexes and <code>.gz</code> files included; and internal links resolve without
+redirects, with every hop shown (<code>301 → 302 → 200</code>). Links that only appear
+after JavaScript runs, so a crawler reading the HTML as served never sees them,
+are listed too. Only URLs on the same site are followed.</p>
+<p>It also catches the small things: broken images and images over 1&nbsp;MB, the
+same anchor text pointing at different URLs, skipped heading levels, duplicate
+headings, and a <strong>Copy outline</strong> button for the heading structure.</p>
 
 <h2>Explains every check</h2>
 <p>Fourteen tabs of detail: Overview with a SERP preview, AI Insights, Meta,

@@ -201,6 +201,28 @@ function scorlyServedWordsText(servedWords, renderedWords) {
   return servedWords >= renderedWords ? `All ${renderedWords}` : `${servedWords} of ${renderedWords}`;
 }
 
+// Can this URL show up in Google as itself? One verdict pulled from every
+// signal Scorly reads: robots meta, X-Robots-Tag, robots.txt rules for this
+// path, the HTTP status, and a canonical pointing elsewhere.
+//   { state: 'indexable' | 'blocked' | 'pending' | 'unknown', reasons: [..] }
+// 'pending' while the network checks run; 'unknown' for snapshots captured
+// before indexSignals existed and with nothing in the DOM to go on.
+function scorlyIndexability(data) {
+  const reasons = [];
+  const norm = (u) => { try { const x = new URL(u); return x.protocol + '//' + x.host.toLowerCase() + x.pathname.replace(/\/+$/, '') + x.search; } catch (e) { return String(u || '').replace(/\/+$/, ''); } };
+  const sig = data.indexSignals;
+  const xr = (sig && sig.xRobotsTag) || (data.securityHeaders && data.securityHeaders.xRobotsTag) || '';
+  if (data.robotsMeta && /\bnoindex\b|\bnone\b/i.test(data.robotsMeta)) reasons.push(`noindex in the robots meta tag ("${data.robotsMeta}")`);
+  if (xr && /\bnoindex\b|\bnone\b/i.test(xr)) reasons.push(`the server sends "X-Robots-Tag: ${xr}"`);
+  if (sig && sig.robots && sig.robots.blocked) reasons.push(`robots.txt blocks crawling it (${sig.robots.rule}, user-agent ${sig.robots.agent})`);
+  if (sig && sig.status && (sig.status < 200 || sig.status >= 300)) reasons.push(`the server answers HTTP ${sig.status}`);
+  if (data.canonical && /^https?:/i.test(data.canonical) && norm(data.canonical) !== norm(data.url)) reasons.push(`its canonical points to another URL (${data.canonical})`);
+  if (reasons.length) return { state: 'blocked', reasons };
+  if (data.robotsTxt === undefined) return { state: 'pending', reasons };
+  if (!sig) return { state: 'unknown', reasons };
+  return { state: 'indexable', reasons };
+}
+
 function scorlyComputeScore(data) {
 
   function makeCategory() {
@@ -299,6 +321,28 @@ function scorlyComputeScore(data) {
     content.add('emptytags', 'Empty bold/strong tags', 'warn', `${data.content.emptyBoldCount} empty <b>/<strong> tag(s) found — remove or fill them.`, 'low');
   } else {
     content.add('emptytags', 'Empty bold/strong tags', 'pass', 'No empty bold/strong tags found.');
+  }
+
+  // The same anchor text pointing at different pages ("Read more" ×6) tells
+  // engines nothing about any of them. Derived from the stored link list, so
+  // older snapshots get it too.
+  if (data.links && data.links.internalList && data.links.internalList.length) {
+    const byText = new Map();
+    data.links.internalList.forEach((l) => {
+      const t = (l.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (t.length < 2) return;
+      const target = String(l.href || '').split('#')[0].replace(/\/+$/, '');
+      if (!byText.has(t)) byText.set(t, { text: (l.text || '').trim(), targets: new Set() });
+      byText.get(t).targets.add(target);
+    });
+    const clashes = Array.from(byText.values()).filter((g) => g.targets.size > 1).sort((a, b) => b.targets.size - a.targets.size);
+    if (!clashes.length) content.add('anchorclash', 'Distinct anchor text', 'pass', 'Each internal anchor text points to one page only.');
+    else content.add('anchorclash', 'Distinct anchor text', 'warn',
+      `${clashes.length} anchor text(s) point to different pages: ${clashes.slice(0, 3).map((g) => `"${g.text.slice(0, 40)}" → ${g.targets.size} pages`).join(', ')}${clashes.length > 3 ? '…' : ''}. Describe each destination instead.`, 'low');
+  }
+  if (data.images.broken != null && data.images.total > 0) {
+    content.add('brokenimages', 'Broken images', data.images.broken ? 'fail' : 'pass',
+      data.images.broken ? `${data.images.broken} image(s) failed to load (missing file or not an image).` : 'Every loaded image rendered.', data.images.broken ? 'med' : 'low');
   }
 
   if (data.headings.duplicateCount > 0) {
@@ -467,6 +511,58 @@ function scorlyComputeScore(data) {
     technical.add('snippets', 'Search snippets allowed', snippetBlock ? 'warn' : 'pass',
       snippetBlock ? `Robots directives ("${(data.robotsMeta || xRobots).slice(0, 80)}") block text snippets — results show a bare link and AI search features cannot quote the page.`
         : 'No nosnippet / max-snippet:0 directive — engines may show and quote the page text.', snippetBlock ? 'med' : 'low');
+  }
+
+  // ---- Crawl and index follow-ups (captures since the sidebar release) ----
+  const isig = data.indexSignals;
+  if (isig && isig.robots) {
+    technical.add('robotsblock', 'robots.txt allows this URL', isig.robots.blocked ? 'fail' : 'pass',
+      isig.robots.blocked
+        ? `robots.txt blocks this URL for ${isig.robots.agent === '*' ? 'all crawlers' : 'Googlebot'} (${isig.robots.rule}) — search engines can't read it, and a blocked page can still be listed without a description.`
+        : `Googlebot may crawl this URL${isig.robots.rule ? ` (matching rule: ${isig.robots.rule})` : ' (no rule matches it)'}.`, isig.robots.blocked ? 'high' : 'low');
+  }
+  const sl = data.sitemapListing;
+  if (sl && sl.state !== 'none') {
+    const canonElsewhere = data.canonical && normUrl(data.canonical) !== normUrl(data.url);
+    const what = canonElsewhere ? `this page's canonical (${sl.target})` : 'this page';
+    if (sl.state === 'listed') technical.add('sitemaplisted', 'Listed in the sitemap', 'pass', `${what[0].toUpperCase() + what.slice(1)} is listed in ${sl.sitemap}.`);
+    else if (sl.state === 'variant') technical.add('sitemaplisted', 'Listed in the sitemap', 'warn', `The sitemap lists "${sl.listedAs}", a different spelling of ${what} (${sl.target}). List the exact canonical URL — engines treat the two as different pages.`, 'med');
+    else if (noindex) technical.add('sitemaplisted', 'Listed in the sitemap', 'pass', `Not in the sitemap — correct, since the page is noindex.`, 'low');
+    else technical.add('sitemaplisted', 'Listed in the sitemap', 'warn',
+      `${what[0].toUpperCase() + what.slice(1)} is not in the sitemap (${sl.read} sitemap file(s) read${sl.partial ? '; some could not be read, so it may be in one of those' : ''}). Pages missing from the sitemap are found later, if at all.`, sl.partial ? 'low' : 'med');
+  }
+  const ct = data.canonicalTarget;
+  if (ct && !ct.self && !ct.crossSite) {
+    const chain = (ct.hops || []).map((h) => h.status).concat(ct.status != null ? [ct.status] : []).join(' → ');
+    if (ct.error || !ct.ok) technical.add('canonicaltarget', 'Canonical target', 'fail', `The canonical points to ${ct.url}, which ${ct.error ? 'could not be reached' : `answers ${chain}`} — engines ignore a canonical to a broken page.`, 'high');
+    else if (ct.hops && ct.hops.length) technical.add('canonicaltarget', 'Canonical target', 'warn', `The canonical points to ${ct.url}, which redirects (${chain}) to ${ct.finalUrl}. Point it straight at the final URL.`, 'med');
+    else if (ct.noindex) technical.add('canonicaltarget', 'Canonical target', 'fail', `The canonical points to ${ct.url}, which is noindex — neither page can rank.`, 'high');
+    else technical.add('canonicaltarget', 'Canonical target', 'pass', `The canonical target ${ct.url} answers ${ct.status} and is indexable.`);
+  }
+  const hr = data.hreflangReturn;
+  if (hr && hr.checked > 0) {
+    const checked = hr.list.filter((x) => !x.crossSite);
+    const broken = checked.filter((x) => !x.ok);
+    const noReturn = checked.filter((x) => x.ok && !x.returns);
+    if (!broken.length && !noReturn.length) technical.add('hreflangreturn', 'hreflang return links', 'pass', `All ${checked.length} checked alternate(s) link back to this page.`);
+    else technical.add('hreflangreturn', 'hreflang return links', 'warn',
+      [noReturn.length ? `${noReturn.length} alternate(s) don't link back to this page (${noReturn.slice(0, 3).map((x) => x.lang).join(', ')}${noReturn.length > 3 ? '…' : ''}) — Google ignores hreflang pairs that aren't mutual` : null,
+        broken.length ? `${broken.length} alternate(s) don't answer 200 (${broken.slice(0, 3).map((x) => `${x.lang}: ${x.status || 'unreachable'}`).join(', ')})` : null].filter(Boolean).join('; ') + '.', 'med');
+  }
+  const lcr = data.linkCheck;
+  if (lcr && lcr.checked > 0 && lcr.redirectCodes) {
+    if (!lcr.redirected) technical.add('linkredirects', 'Internal links without redirects', 'pass', `None of the ${lcr.checked} checked internal links redirect.`);
+    else {
+      const codes = Object.keys(lcr.redirectCodes).map((c) => `${c} ×${lcr.redirectCodes[c]}`).join(', ');
+      technical.add('linkredirects', 'Internal links without redirects', 'warn', `${lcr.redirected} internal link(s) go through a redirect${codes ? ` (${codes})` : ''} — link to the final URL to save a round trip and keep link equity.`, 'low');
+    }
+  }
+  const jl = data.jsOnlyLinks;
+  if (jl && jl.rendered > 0) {
+    const note = jl.truncated ? ' (the served HTML was too large to read in full, so some may be false alarms)' : '';
+    if (!jl.count) technical.add('jslinks', 'Links in the served HTML', 'pass', `All ${jl.rendered} links are in the HTML the server sends — crawlers find them without running JavaScript.`);
+    else technical.add('jslinks', 'Links in the served HTML', 'warn',
+      `${jl.count} of ${jl.rendered} links only appear after JavaScript runs${note}. Google finds them on a later render pass; most other crawlers and AI bots never do.`, jl.count / jl.rendered > 0.5 ? 'med' : 'low');
   }
 
   // ---- In-page links and head hygiene (newer captures only) ----
@@ -697,6 +793,15 @@ function scorlyComputeScore(data) {
     else perf.add('lazybelow', 'Lazy-loading below the fold', 'pass', 'Images below the fold are lazy-loaded (or there are none).');
     if (im.largeWithoutSrcset > 0) perf.add('srcset', 'Responsive images (srcset)', 'warn', `${im.largeWithoutSrcset} large image(s) have no srcset/sizes, so phones download the full desktop file.`, 'low');
     else perf.add('srcset', 'Responsive images (srcset)', 'pass', 'Large images offer srcset alternatives (or there are none).');
+    // Byte sizes come from resource timing; cross-origin images without
+    // Timing-Allow-Origin report none and are left out rather than guessed.
+    const sized = (im.list || []).filter((i) => i.bytes != null);
+    if (sized.length) {
+      const heavy = sized.filter((i) => i.bytes > 1024 * 1024);
+      perf.add('heavyimages', 'Image file sizes', heavy.length ? 'warn' : 'pass',
+        heavy.length ? `${heavy.length} image(s) over 1 MB (largest ${Math.round(Math.max(...heavy.map((i) => i.bytes)) / 1024 / 102.4) / 10} MB) — compress or resize them.`
+          : `No image over 1 MB (sizes known for ${sized.length} of ${im.list.length}).`, heavy.length ? 'med' : 'low');
+    }
   }
 
   // ---- Web-font loading ----

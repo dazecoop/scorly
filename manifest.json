@@ -10,20 +10,32 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_popup": "popup/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     },
-    "default_title": "Scorly"
+    "default_title": "Open Scorly sidebar"
+  },
+  "side_panel": {
+    "default_path": "popup/popup.html"
+  },
+  "sidebar_action": {
+    "default_panel": "popup/popup.html",
+    "default_title": "Scorly",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    },
+    "open_at_install": false
   },
   "background": {
     "service_worker": "background/agent-bridge.js",
     "scripts": [
       "popup/inpage-analyzer.js",
       "popup/analyze.js",
+      "background/panel.js",
       "background/agent-bridge.js"
     ]
   },
@@ -35,8 +47,10 @@
     "activeTab",
     "scripting",
     "tabs",
+    "webRequest",
     "storage",
-    "alarms"
+    "alarms",
+    "sidePanel"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -51,5 +65,6 @@
         ]
       }
     }
-  }
+  },
+  "minimum_chrome_version": "116"
 }

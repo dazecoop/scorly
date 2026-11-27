@@ -97,6 +97,7 @@ function buildExportPayload(data, scoreResult) {
     url: data.url,
     analyzedAt: data.analyzedAt,
     overallScore: scoreResult.overallScore,
+    indexability: scorlyIndexability(data),
     // AI Visibility lives in categoryScores.aiSeo below (unified so every
     // surface agrees on one number) — aiInsights is the richer breakdown.
     aiInsights: m.insights,
@@ -338,6 +339,9 @@ function toMarkdown(data, scoreResult) {
   lines.push('');
   lines.push(`✕ ${scoreResult.counts.issues} issues · ! ${scoreResult.counts.warnings} warnings · ✓ ${scoreResult.counts.passed} passed`);
   lines.push('');
+  const idx = scorlyIndexability(data);
+  if (idx.state === 'indexable') { lines.push('**Indexable:** yes'); lines.push(''); }
+  if (idx.state === 'blocked') { lines.push('**Indexable:** no, because ' + idx.reasons.join('; ') + '.'); lines.push(''); }
   table(['Category', 'Score'], Object.keys(CATEGORY_LABELS).map((k) => [CATEGORY_LABELS[k], pct(scoreResult.categoryScores[k])]));
 
   // ---- SERP preview ----

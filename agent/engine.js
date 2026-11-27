@@ -35,6 +35,7 @@ function loadScorly() {
     // wraps are never called from Node.
     chrome: {},
     fetch, AbortController, URL, URLSearchParams, Headers, TextDecoder, TextEncoder,
+    Response, DecompressionStream, // gzipped sitemaps
     setTimeout, clearTimeout, setInterval, clearInterval, console,
   });
   for (const file of SCRIPTS) {

@@ -109,7 +109,7 @@ so a vaguer prompt ("use Scorly") can make an agent conclude Scorly isn't there,
 or reach for a browser instead.</p>
 
 <h2 id="ask">Ask your agent</h2>
-<p>The extension's <strong>AI agents</strong> page (the robot icon in the popup) builds these
+<p>The extension's <strong>AI agents</strong> page (the robot icon in the sidebar) builds these
 prompts for you from the page you were looking at. To audit and fix:</p>
 <pre class="prompt"><code>Use the Scorly MCP tools (scorly_audit, scorly_compare; names may have a prefix like mcp__scorly__, and if your tools load on demand, search your tools for "scorly" first). Audit http://localhost:3000. Fix the issues you can in the codebase at /Users/you/Sites/my-site, most severe first. Then re-audit it and tell me how the score changed and what you fixed. If no Scorly tool exists after searching, stop and tell me instead of using a browser.</code></pre>
 <ul>
@@ -150,7 +150,7 @@ instead:</p>
   <li><strong>Your logins:</strong> pages you're signed in to can be audited.</li>
   <li><strong>No extra Chrome:</strong> nothing else to install, and it works for Firefox users.</li>
   <li><strong>What you'll see:</strong> each audit opens the page in a background tab, runs the same
-    analysis as the popup, and closes the tab.</li>
+    analysis as the sidebar, and closes the tab.</li>
 </ul>
 
 <h3>How the connection works</h3>
@@ -160,11 +160,11 @@ instead:</p>
   <li>The extension checks for it every 30 seconds while the switch is on, and connects.
     The first audit after a quiet spell can wait up to 30 seconds for that.</li>
   <li>The bridge closes itself after 10 minutes without audits. Several agent sessions share one bridge.</li>
-  <li>While it's open, the popup shows a strip with a <strong>Stop</strong> button that closes it at once.
+  <li>While it's open, the sidebar shows a strip with a <strong>Stop</strong> button that closes it at once.
     The agent's next audit opens it again. Turn the switch off to keep agents out of your browser
     altogether; audits then fall back to headless Chrome.</li>
 </ol>
-<p>The robot icon in the popup shows the state: no dot when the switch is off,
+<p>The robot icon in the sidebar shows the state: no dot when the switch is off,
 grey while it's on but idle, blue while an agent is connected.</p>
 <p><strong>Options</strong> (on the AI agents page): <em>Only allow localhost URLs</em> limits
 in-browser audits to dev servers, and anything else runs headless, without your
@@ -234,7 +234,7 @@ seconds for the extension to connect.</p>
 <h3>Headless Chrome won't start</h3>
 <p>Install Google Chrome, or set <code>SCORLY_CHROME</code> to a Chrome or Chromium
 binary. Or turn on the extension switch so audits use your browser.</p>
-<h3>Performance numbers differ from the popup</h3>
+<h3>Performance numbers differ from the sidebar</h3>
 <p>A page loaded in a background tab is never painted, so it records no LCP or
 CLS. Scorly marks those audits and leaves paint timings out of before/after
 comparisons rather than reporting a change that isn't real.</p>

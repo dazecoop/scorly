@@ -178,7 +178,12 @@ async function scorlyInPageAnalyze() {
     const visible = rect.width > 0 && rect.height > 0;
     const scrollTop = window.scrollY || 0;
     const top = rect.top + scrollTop;
+    // Broken = the browser finished with it and got no pixels (404, bad
+    // file). Lazy images not yet fetched are not complete, so never count;
+    // SVGs can legitimately report 0×0.
+    const broken = !!(src && img.complete && naturalW === 0 && !/\.svg(\?|#|$)/i.test(src) && !/^data:image\/svg/i.test(src));
     return {
+      broken,
       distorted,
       src,
       alt: alt || '',
@@ -206,6 +211,7 @@ async function scorlyInPageAnalyze() {
     missingDimensions: imageList.filter((i) => !i.hasExplicitSize).length,
     oversized: imageList.filter((i) => i.oversized).length,
     distorted: imageList.filter((i) => i.distorted).length,
+    broken: imageList.filter((i) => i.broken).length,
     legacyFormat: imageList.filter((i) => i.format && LEGACY_FORMATS.includes(i.format)).length,
     lazyLoaded: imageList.filter((i) => i.loading === 'lazy').length,
     decorative: imageList.filter((i) => i.decorative).length,

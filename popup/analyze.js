@@ -89,6 +89,47 @@ function scorlyParseAiBotAccess(robotsText) {
   });
 }
 
+// Does robots.txt let Googlebot crawl this exact URL? Google's matching:
+// the most specific user-agent group (googlebot, else *), then the longest
+// matching Allow/Disallow path wins, Allow on a tie; * and $ wildcards.
+// Returns { blocked, rule, agent } or null without a robots.txt.
+function scorlyRobotsPathRule(robotsText, pageUrl) {
+  if (robotsText == null) return null;
+  let path;
+  try { const u = new URL(pageUrl); path = u.pathname + u.search; } catch (e) { return null; }
+  const groups = [];
+  let current = null;
+  robotsText.split(/\r?\n/).forEach((line) => {
+    const clean = line.replace(/#.*$/, '').trim();
+    const m = clean.match(/^([a-z-]+)\s*:\s*(.*)$/i);
+    if (!m) return;
+    const key = m[1].toLowerCase();
+    const val = m[2].trim();
+    if (key === 'user-agent') {
+      if (!current || current.closed) { current = { agents: [], rules: [], closed: false }; groups.push(current); }
+      current.agents.push(val.toLowerCase());
+    } else if (current && (key === 'allow' || key === 'disallow')) {
+      current.closed = true;
+      if (val) current.rules.push({ allow: key === 'allow', path: val });
+    } else if (current) {
+      current.closed = true;
+    }
+  });
+  let agent = 'googlebot';
+  let pick = groups.filter((g) => g.agents.includes('googlebot'));
+  if (!pick.length) { agent = '*'; pick = groups.filter((g) => g.agents.includes('*')); }
+  const rules = pick.flatMap((g) => g.rules);
+  const toRe = (p) => new RegExp('^' + p.replace(/[.+?^{}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\\\$$|\$$/, '$'));
+  let best = null;
+  rules.forEach((r) => {
+    let re;
+    try { re = toRe(r.path); } catch (e) { return; }
+    if (!re.test(path)) return;
+    if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.allow && !best.allow)) best = r;
+  });
+  return { blocked: !!(best && !best.allow), rule: best ? (best.allow ? 'Allow: ' : 'Disallow: ') + best.path : null, agent };
+}
+
 function scorlyCheckFavicon(url) {
   if (!url) return Promise.resolve(false);
   // No Image() in the agent bridge's service worker or the Node CLI — a
@@ -103,24 +144,78 @@ function scorlyCheckFavicon(url) {
   });
 }
 
-// Fetches one URL and reports its final status, following redirects. HEAD
+// ---- Redirect hops ----
+// fetch() follows redirects without saying how (301? 302? how many?). In the
+// extension a webRequest observer records every hop of the extension's own
+// requests (tabId -1: never the user's tabs), keyed by the URL that
+// redirected. Observe-only: nothing is blocked or changed. In Node (the
+// agent CLI/MCP engine) there is no webRequest, but fetch's redirect:'manual'
+// returns the real 3xx there, so the hops are walked by hand instead.
+const scorlyRedirectLog = (() => {
+  try {
+    const wr = scorlyBrowser && scorlyBrowser.webRequest;
+    if (!wr || !wr.onBeforeRedirect) return null;
+    const log = new Map();
+    wr.onBeforeRedirect.addListener((d) => {
+      log.set(d.url, { status: d.statusCode, to: d.redirectUrl });
+      if (log.size > 3000) log.delete(log.keys().next().value);
+    }, { urls: ['<all_urls>'], tabId: -1 });
+    return log;
+  } catch (e) {
+    return null;
+  }
+})();
+const SCORLY_MANUAL_REDIRECTS = !scorlyRedirectLog && typeof document === 'undefined' && typeof importScripts !== 'function';
+
+// fetch() plus the redirect chain it went through: { res, hops: [{ url, status }] }.
+async function scorlyFetchTraced(url, init) {
+  if (SCORLY_MANUAL_REDIRECTS) {
+    const hops = [];
+    let cur = url;
+    for (let i = 0; i < 10; i++) {
+      const res = await fetch(cur, { ...init, redirect: 'manual' });
+      const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+      if (!loc) return { res, hops };
+      try { if (res.body) await res.body.cancel(); } catch (e) { /* ignore */ }
+      hops.push({ url: cur, status: res.status });
+      cur = new URL(loc, cur).href;
+    }
+    throw new Error('redirect loop');
+  }
+  const res = await fetch(url, init);
+  const hops = [];
+  if (res.redirected && scorlyRedirectLog) {
+    // The webRequest event and the response race over IPC; give it a beat.
+    if (!scorlyRedirectLog.has(url)) await new Promise((r) => setTimeout(r, 40));
+    let cur = url;
+    while (scorlyRedirectLog.has(cur) && hops.length < 10) {
+      const h = scorlyRedirectLog.get(cur);
+      hops.push({ url: cur, status: h.status });
+      cur = h.to;
+    }
+  }
+  return { res, hops };
+}
+
+// Fetches one URL and reports its final status and any redirect hops. HEAD
 // first to avoid downloading bodies; GET fallback for servers that reject
-// HEAD (405/501). Requests go only to the site being analyzed.
+// HEAD (405/501). Requests go only to the site being analyzed, without
+// cookies, so they see the page as an anonymous visitor (and crawler) would.
 async function scorlyFetchStatus(url, ms) {
   const attempt = async (method) => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), ms);
     try {
-      const res = await fetch(url, { method, signal: ctrl.signal, cache: 'no-store' });
+      const { res, hops } = await scorlyFetchTraced(url, { method, signal: ctrl.signal, cache: 'no-store', credentials: 'omit' });
       // Only the status matters — stop the body download a GET would start.
       try { if (res.body) await res.body.cancel(); } catch (e) { /* ignore */ }
+      const finalUrl = res.url || (hops.length ? null : url);
       return {
         url,
         status: res.status,
         ok: res.ok,
-        // fetch follows redirects silently; `redirected` + the final URL is
-        // all it exposes (the 301-vs-302 code would need webRequest).
-        redirectedTo: res.redirected ? res.url : null,
+        redirectedTo: (res.redirected || hops.length) ? (finalUrl || url) : null,
+        ...(hops.length ? { hops } : {}),
       };
     } finally {
       clearTimeout(timer);
@@ -138,6 +233,73 @@ async function scorlyFetchStatus(url, ms) {
       return { url, status: null, ok: false, redirectedTo: null, error: true };
     }
   }
+}
+
+// Same site = same registrable domain, near enough: example.com, www.example.com
+// and shop.example.com count; example.co.uk vs other.co.uk do not. Keeps the
+// follow-up checks (canonical, hreflang, sitemaps) on the site being audited.
+function scorlySiteKey(host) {
+  const parts = String(host || '').toLowerCase().replace(/\.$/, '').split('.');
+  if (parts.length <= 2) return parts.join('.');
+  const sld = parts[parts.length - 2];
+  const tld = parts[parts.length - 1];
+  const take = (tld.length === 2 && sld.length <= 3) ? 3 : 2; // co.uk, com.au, ...
+  return parts.slice(-take).join('.');
+}
+function scorlySameSite(a, b) {
+  try { return scorlySiteKey(new URL(a).hostname) === scorlySiteKey(new URL(b).hostname); } catch (e) { return false; }
+}
+
+// "/page", "/page/", "/page#x" and "HTTPS://Host/page" are the same URL for
+// every comparison Scorly makes.
+function scorlyNormUrl(u) {
+  try {
+    const x = new URL(u);
+    x.hash = '';
+    return (x.protocol + '//' + x.host.toLowerCase() + x.pathname.replace(/\/+$/, '') + x.search);
+  } catch (e) {
+    return String(u || '').split('#')[0].replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function scorlyDecodeEntities(s) {
+  return String(s).replace(/&amp;/g, '&').replace(/&#0*38;/g, '&').replace(/&quot;/g, '"').replace(/&#0*39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+// Attributes of one raw tag, e.g. '<link rel="alternate" hreflang=de href=/de>'.
+function scorlyTagAttrs(tag) {
+  const attrs = {};
+  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+  let m;
+  while ((m = re.exec(tag))) attrs[m[1].toLowerCase()] = scorlyDecodeEntities(m[2] != null ? m[2] : m[3] != null ? m[3] : m[4]);
+  return attrs;
+}
+
+// GETs an HTML page anonymously with its redirect chain, X-Robots-Tag and
+// the first chunk of markup: the shared read behind the canonical-target and
+// hreflang-return checks.
+async function scorlyFetchPage(url, ms, maxBytes = 400000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const { res, hops } = await scorlyFetchTraced(url, { signal: ctrl.signal, cache: 'no-store', credentials: 'omit' });
+    let html = '';
+    try { html = (await res.text()).slice(0, maxBytes); } catch (e) { /* ignore */ }
+    return { url, status: res.status, ok: res.ok, hops, finalUrl: res.url || url, xRobotsTag: res.headers.get('x-robots-tag'), html };
+  } catch (e) {
+    return { url, status: null, ok: false, hops: [], error: true, html: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function scorlyHtmlNoindex(html) {
+  const head = String(html || '').slice(0, 200000);
+  const tags = head.match(/<meta\b[^>]*>/gi) || [];
+  return tags.some((t) => {
+    const a = scorlyTagAttrs(t);
+    return /^(robots|googlebot)$/i.test(a.name || '') && /\bnoindex\b|\bnone\b/i.test(a.content || '');
+  });
 }
 
 // Checks whether the alternate www/non-www host for this domain redirects to
@@ -188,6 +350,9 @@ async function scorlyFetchServedDocument(url, ms, maxBytes = 600000) {
     let html = '';
     try { html = (await res.text()).slice(0, maxBytes); } catch (e) { /* ignore */ }
     return {
+      status: res.status,
+      links: scorlyServedLinks(html, res.url || url),
+      truncated: html.length >= maxBytes,
       headers: {
         hsts: res.headers.get('strict-transport-security'),
         csp: res.headers.get('content-security-policy'),
@@ -212,6 +377,44 @@ async function scorlyFetchServedDocument(url, ms, maxBytes = 600000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Every <a href> in the served HTML, resolved and without #fragment — what a
+// crawler that does not run JavaScript can follow.
+function scorlyServedLinks(html, baseUrl) {
+  const out = new Set();
+  if (!html) return [];
+  // Script/template bodies often hold markup strings ('<a href=…>') that are
+  // only links once JavaScript inserts them — exactly what this must not count.
+  const tags = html.replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<template\b[\s\S]*?<\/template>/gi, ' ')
+    .match(/<a\b[^>]*>/gi) || [];
+  for (const t of tags) {
+    const href = (scorlyTagAttrs(t).href || '').trim();
+    if (!href || /^(mailto:|tel:|javascript:|#)/i.test(href)) continue;
+    try { const u = new URL(href, baseUrl); u.hash = ''; out.add(u.href); } catch (e) { /* ignore */ }
+    if (out.size >= 3000) break;
+  }
+  return Array.from(out);
+}
+
+// Links the rendered page has that the served HTML does not: injected by
+// JavaScript, so only crawlers that render (Google, on a later pass) see them.
+function scorlyCompareJsLinks(data, served) {
+  if (!served || !served.links) return null;
+  const servedSet = new Set(served.links);
+  const seen = new Set();
+  const rendered = [];
+  [...((data.links && data.links.internalList) || []), ...((data.links && data.links.externalList) || [])].forEach((l) => {
+    let key;
+    try { const u = new URL(l.href); u.hash = ''; key = u.href; } catch (e) { return; }
+    if (seen.has(key)) return;
+    seen.add(key);
+    rendered.push({ href: key, text: l.text || '' });
+  });
+  const jsOnly = rendered.filter((l) => !servedSet.has(l.href));
+  return { served: servedSet.size, rendered: rendered.length, count: jsOnly.length, list: jsOnly.slice(0, 40), truncated: !!served.truncated };
 }
 
 // Strips the served HTML down to the text and metadata a non-executing
@@ -334,6 +537,124 @@ async function scorlyCheckAssets(data, { maxAssets = 8, perRequestMs = 4000 } = 
   };
 }
 
+// Reads a sitemap file (plain or .gz) and returns its text, or null.
+async function scorlyFetchSitemapText(url, ms, maxBytes = 10000000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store', credentials: 'omit' });
+    if (!res.ok) return null;
+    const type = res.headers.get('content-type') || '';
+    if ((/\.gz(\?|$)/i.test(url) || /gzip/i.test(type)) && typeof DecompressionStream !== 'undefined' && typeof Response !== 'undefined' && res.body) {
+      try { return (await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).text()).slice(0, maxBytes); } catch (e) { /* served already decoded */ }
+      return null;
+    }
+    return (await res.text()).slice(0, maxBytes);
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Is this page in the site's XML sitemap? Sitemaps come from robots.txt's
+// Sitemap: lines, else /sitemap.xml and /sitemap_index.xml; sitemap indexes
+// are followed. Bounded: 15 files, 20 seconds, same site only.
+//   state: 'listed' (exact URL), 'variant' (only a different spelling:
+//   slash, http/https, www, case), 'missing', or 'none' (no sitemap found).
+//   partial: not every sitemap file could be read, so 'missing' is a maybe.
+async function scorlyCheckSitemapListing(data, robotsText, { maxFiles = 15, budgetMs = 20000 } = {}) {
+  let origin;
+  try { origin = new URL(data.url).origin; } catch (e) { return null; }
+  const target = (data.canonical && /^https?:/i.test(data.canonical) ? data.canonical : data.url).split('#')[0];
+  const fromRobots = (robotsText || '').split(/\r?\n/)
+    .map((l) => l.replace(/#.*$/, '').match(/^\s*sitemap\s*:\s*(\S+)/i))
+    .filter(Boolean).map((m) => m[1]).filter((u) => scorlySameSite(u, data.url));
+  const queue = fromRobots.length ? fromRobots : [origin + '/sitemap.xml', origin + '/sitemap_index.xml'];
+  const started = Date.now();
+  const seen = new Set();
+  const read = [];
+  let failed = 0;
+  let variant = null;
+  // Loose key: no protocol, no www, no trailing slash, case-insensitive.
+  const loose = (u) => scorlyNormUrl(u).replace(/^https?:\/\/(www\.)?/, '').toLowerCase();
+  const targetLoose = loose(target);
+  while (queue.length && read.length + failed < maxFiles && Date.now() - started < budgetMs) {
+    const url = queue.shift();
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const xml = await scorlyFetchSitemapText(url, 8000);
+    if (xml == null || !/<(urlset|sitemapindex)\b/i.test(xml)) {
+      // The fallback guesses are allowed to not exist.
+      if (fromRobots.length) failed++;
+      continue;
+    }
+    read.push(url);
+    const locs = (xml.match(/<loc>\s*([^<]+?)\s*<\/loc>/gi) || []).map((l) => scorlyDecodeEntities(l.replace(/<\/?loc>/gi, '').trim()));
+    if (/<sitemapindex\b/i.test(xml)) {
+      locs.filter((u) => scorlySameSite(u, data.url)).forEach((u) => { if (!seen.has(u)) queue.push(u); });
+      continue;
+    }
+    for (const loc of locs) {
+      if (loc === target) return { state: 'listed', sitemap: url, read: read.length, target };
+      if (!variant && loose(loc) === targetLoose) variant = { loc, sitemap: url };
+    }
+  }
+  const partial = failed > 0 || queue.some((u) => !seen.has(u));
+  if (variant) return { state: 'variant', sitemap: variant.sitemap, listedAs: variant.loc, read: read.length, target, partial };
+  if (!read.length) return { state: 'none', target, partial };
+  return { state: 'missing', read: read.length, target, partial };
+}
+
+// Where does a canonical pointing elsewhere actually lead? A canonical to a
+// 404, a redirect or a noindex page is ignored by Google (or worse, drops
+// both pages). Same-site targets only; self-canonicals need no request.
+async function scorlyCheckCanonicalTarget(data, ms = 6000) {
+  const c = data.canonical;
+  if (!c || !/^https?:/i.test(c)) return null;
+  if (scorlyNormUrl(c) === scorlyNormUrl(data.url)) return { self: true, url: c };
+  if (!scorlySameSite(c, data.url)) return { url: c, crossSite: true };
+  const page = await scorlyFetchPage(c, ms);
+  return {
+    url: c,
+    status: page.status,
+    ok: page.ok,
+    error: !!page.error,
+    hops: page.hops,
+    finalUrl: page.finalUrl,
+    noindex: page.ok ? (/\bnoindex\b|\bnone\b/i.test(page.xRobotsTag || '') || scorlyHtmlNoindex(page.html)) : false,
+  };
+}
+
+// hreflang only counts when it's mutual: every alternate must list this page
+// back. Fetches each same-site alternate (max 12) and reads its served
+// <link rel="alternate" hreflang> tags.
+async function scorlyCheckHreflangReturn(data, { max = 12, ms = 6000 } = {}) {
+  const hl = data.hreflangs || [];
+  if (!hl.length) return null;
+  const self = new Set([scorlyNormUrl(data.url), data.canonical ? scorlyNormUrl(data.canonical) : null].filter(Boolean));
+  const seen = new Set();
+  const targets = [];
+  hl.forEach((h) => {
+    if (!h.href) return;
+    const key = scorlyNormUrl(h.href);
+    if (self.has(key) || seen.has(key)) return;
+    seen.add(key);
+    targets.push(h);
+  });
+  if (!targets.length) return { checked: 0, list: [] };
+  const list = await Promise.all(targets.slice(0, max).map(async (h) => {
+    if (!scorlySameSite(h.href, data.url)) return { lang: h.lang, href: h.href, crossSite: true };
+    const page = await scorlyFetchPage(h.href, ms);
+    if (!page.ok) return { lang: h.lang, href: h.href, status: page.status, ok: false, hops: page.hops };
+    const links = (page.html.match(/<link\b[^>]*>/gi) || []).map(scorlyTagAttrs)
+      .filter((a) => /\balternate\b/i.test(a.rel || '') && a.hreflang && a.href);
+    const returns = links.some((a) => { try { return self.has(scorlyNormUrl(new URL(a.href, page.finalUrl).href)); } catch (e) { return false; } });
+    return { lang: h.lang, href: h.href, status: page.status, ok: true, hops: page.hops, returns, alternates: links.length };
+  }));
+  return { checked: list.filter((x) => !x.crossSite).length, skipped: Math.max(0, targets.length - max), list };
+}
+
 // Checks that every internal link on the page actually resolves. Bounded so a
 // link-heavy page can't stall the analysis: 60 unique targets, 6 at a time,
 // and anything still unchecked when the time budget runs out is skipped
@@ -369,6 +690,8 @@ async function scorlyCheckInternalLinks(data, { max = 60, concurrency = 6, perRe
     checked: checked.length,
     broken: checked.filter((r) => !r.ok).length,
     redirected: checked.filter((r) => r.ok && r.redirectedTo).length,
+    // Hop status codes over all redirected links, e.g. { 301: 4, 302: 1 }.
+    redirectCodes: checked.reduce((acc, r) => { (r.hops || []).forEach((h) => { acc[h.status] = (acc[h.status] || 0) + 1; }); return acc; }, {}),
     list: results,
   };
 }
@@ -402,8 +725,9 @@ async function scorlyCompleteAnalysis(data) {
   let origin;
   try { origin = new URL(data.url).origin; } catch (e) { origin = null; }
 
-  const [robotsTxtBody, sitemapXml, faviconOk, linkCheck, wwwRedirect, servedDoc, llmsTxt, notFoundPage, assetCheck] = await Promise.all([
-    origin ? scorlyFetchText(origin + '/robots.txt', 4000) : Promise.resolve(null),
+  const robotsPromise = origin ? scorlyFetchText(origin + '/robots.txt', 4000) : Promise.resolve(null);
+  const [robotsTxtBody, sitemapXml, faviconOk, linkCheck, wwwRedirect, servedDoc, llmsTxt, notFoundPage, assetCheck, sitemapListing, canonicalTarget, hreflangReturn] = await Promise.all([
+    robotsPromise,
     origin ? scorlyFetchOk(origin + '/sitemap.xml', 4000) : Promise.resolve(false),
     scorlyCheckFavicon(data.favicon),
     scorlyCheckInternalLinks(data),
@@ -412,6 +736,9 @@ async function scorlyCompleteAnalysis(data) {
     origin ? scorlyFetchOk(origin + '/llms.txt', 4000) : Promise.resolve(false),
     origin ? scorlyCheck404Page(origin, 5000) : Promise.resolve(null),
     scorlyCheckAssets(data),
+    origin ? robotsPromise.then((txt) => scorlyCheckSitemapListing(data, txt)).catch(() => null) : Promise.resolve(null),
+    scorlyCheckCanonicalTarget(data).catch(() => null),
+    scorlyCheckHreflangReturn(data).catch(() => null),
   ]);
 
   data.robotsTxt = robotsTxtBody !== null;
@@ -427,6 +754,17 @@ async function scorlyCompleteAnalysis(data) {
   // the served-HTML read is just as useful there as anywhere.
   data.securityHeaders = (servedDoc && !data.isLocalhost) ? servedDoc.headers : null;
   data.servedHtml = servedDoc ? servedDoc.served : null;
+  // Inputs to the indexability verdict, kept even on localhost (unlike
+  // securityHeaders): the served status, X-Robots-Tag and robots.txt rule.
+  data.indexSignals = {
+    status: servedDoc ? servedDoc.status : null,
+    xRobotsTag: servedDoc ? servedDoc.headers.xRobotsTag : null,
+    robots: scorlyRobotsPathRule(robotsTxtBody, data.url),
+  };
+  data.sitemapListing = sitemapListing;
+  data.canonicalTarget = canonicalTarget;
+  data.hreflangReturn = hreflangReturn;
+  data.jsOnlyLinks = scorlyCompareJsLinks(data, servedDoc);
   return data;
 }
 

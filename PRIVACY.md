@@ -8,10 +8,16 @@ own machine.
 
 ## What Scorly does
 
-When you click the Scorly icon, it reads the page open in your active tab
-and runs its analysis there and then. The result is shown in the popup and
-discarded when you close it — closing the popup and reopening it runs the
-analysis again from scratch.
+When you click the Scorly icon, it opens in your browser's sidebar, reads the
+page open in your active tab and runs its analysis there and then. The result
+stays in the sidebar until you audit another page, and is discarded when you
+close the sidebar. Reopening it runs the analysis again from scratch.
+
+While the sidebar is open, Scorly notes which page your active tab is showing
+(its address and whether it has finished loading) so it can offer to audit it
+when it differs from the page you audited. It does not read those pages until
+you press **Audit this page** or **Re-audit**, and it does not
+store or send their addresses.
 
 ## Snapshots and page comparison
 
@@ -26,7 +32,7 @@ another page later.
 - A snapshot holds what the analysis found: the page URL, its meta tags, its
   heading outline and visible text, its links and image alt text, its
   structured data, and its measured timings.
-- Nothing is saved unless you ask for it. Simply opening the popup still
+- Nothing is saved unless you ask for it. Simply opening the sidebar still
   stores nothing.
 - Scorly keeps at most 8 snapshots and discards the oldest beyond that.
 - You can delete any snapshot, or all of them, from the compare view at any
@@ -48,7 +54,15 @@ and only to check things that are part of its public footprint:
   the site returns a real 404 rather than a soft 200
 - a handful of the page's own largest static assets, re-requested to read
   their caching headers
-- the internal links on the page, to check they resolve
+- the internal links on the page, to check they resolve, and where each
+  one redirects to
+- the URL the page's canonical tag names, and the pages its `hreflang`
+  tags list (up to 12), to check they load and link back
+- the sitemaps that `robots.txt` lists, and the sitemaps those list (up to
+  15 files), to see whether the page is in one
+
+Links, canonical tags and `hreflang` tags that point at another site are
+never requested.
 
 The compare view can also load a URL **that you type into it**, in a
 background tab, so it can analyze that page the same way it analyzes the one
@@ -88,12 +102,12 @@ settings, audits can run in your own browser instead:
 
 - The agent tool opens a WebSocket on `127.0.0.1` (your own computer, port
   47615 unless you change it) only while it is auditing, and closes it after
-  10 idle minutes. The **Stop** button in the popup closes it immediately.
+  10 idle minutes. The **Stop** button in the sidebar closes it immediately.
 - The extension looks for that connection every 30 seconds while the switch
   is on. Web pages can't connect to it: only the extension and programs on
   your computer are accepted.
 - For each audit, Scorly loads the URL in a background tab, runs the same
-  analysis the popup runs, closes the tab and passes the result back over
+  analysis the sidebar runs, closes the tab and passes the result back over
   that local connection.
 - Pages load with this browser's cookies, so an agent can audit pages you
   are signed in to. If you don't want that, leave the switch off, or tick
@@ -123,7 +137,7 @@ browser — and every rule behind them is in
 [`popup/scoring.js`](popup/scoring.js) and
 [`popup/inpage-analyzer.js`](popup/inpage-analyzer.js) to read. Your page
 text is never uploaded, to Anthropic or OpenAI or anyone else, and no
-detector output is shared or retained beyond the popup you are looking at.
+detector output is shared or retained beyond the sidebar you are looking at.
 
 ## Permissions
 
@@ -132,9 +146,16 @@ detector output is shared or retained beyond the popup you are looking at.
   a URL you typed, or that a local AI agent asked for while you have agent
   access switched on. Scorly never reads a page that you, or an agent you
   connected, did not point it at.
-- **tabs** — used to identify which tab is active, so the popup knows what
-  to analyze, and to open and close the background tab when you ask the
-  compare view to load a specific URL.
+- **tabs** — used to identify which tab is active, so the sidebar knows what
+  to analyze; while the sidebar is open, to notice when that tab moves to
+  another page, so it can offer to audit it; and to open and close the
+  background tab when you ask the compare view to load a specific URL.
+- **webRequest** — used only to see the redirects on Scorly's own requests
+  (for example a link that answers 301 and then 200), so each hop can be
+  shown. It is limited to requests the extension itself makes, cannot block
+  or change anything, and never sees the pages you browse.
+- **sidePanel** (Chrome only) — lets Scorly open in Chrome's side panel when
+  you click its icon. Firefox's sidebar needs no permission.
 - **storage** — used to hold the comparison snapshots you explicitly save,
   and your AI-agent settings, in local (not synced) extension storage.
 - **alarms** — used only while AI agent access is switched on, to retry the
@@ -145,7 +166,7 @@ detector output is shared or retained beyond the popup you are looking at.
 
 ## Exports
 
-The PDF, CSV, JSON and Markdown exports — both the popup's footer buttons
+The PDF, CSV, JSON and Markdown exports — both the sidebar's footer buttons
 and the compare view's Export menu — generate files locally in your browser
 (PDF via a bundled, offline copy of jsPDF) and save them to your device
 through the browser's normal download flow. Scorly never uploads them

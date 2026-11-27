@@ -11,9 +11,10 @@ const el = (id) => document.getElementById(id);
 // "Realistic" = it trickles toward the cap of the current phase and only
 // jumps when a phase actually completes, so it never sits full while the
 // slow network checks are still running.
-const progress = { value: 0, cap: 0, timer: null };
+const progress = { value: 0, cap: 0, timer: null, run: 0 };
 
 function progressStart() {
+  progress.run++;
   const wrap = el('progressWrap');
   const fill = el('progressFill');
   wrap.classList.remove('hidden');
@@ -37,12 +38,15 @@ function progressPhase(cap) {
 }
 
 function progressDone() {
+  if (!progress.timer) return; // nothing running (e.g. a result restored from the tab cache)
   clearInterval(progress.timer);
   progress.timer = null;
+  const run = progress.run;
   const fill = el('progressFill');
   fill.style.width = '100%';
-  setTimeout(() => { fill.style.opacity = '0'; }, 350);
+  setTimeout(() => { if (run === progress.run) fill.style.opacity = '0'; }, 350);
   setTimeout(() => {
+    if (run !== progress.run) return; // a newer analysis owns the bar now
     el('progressWrap').classList.add('hidden');
     fill.style.width = '0';
   }, 2000);
@@ -102,6 +106,9 @@ let heroGen = 0;
 // ~1200px wide rather than 500. Only written to storage when the user
 // actually opens the report.
 let reportShot = null;
+// The banner currently shown, and the page (tab + URL) it was captured from.
+let heroSrc = null;
+let heroKey = null;
 
 function setHeroState(state, src) {
   const hero = el('hero');
@@ -139,6 +146,10 @@ function downscaleImage(dataUrl, maxWidth) {
 
 async function captureHero(tab) {
   const gen = ++heroGen;
+  // Only a re-audit of the same page keeps the previous shot as a fallback
+  // (Chrome rate-limits captures); another page always starts empty.
+  const key = tab.id + ' ' + tab.url;
+  if (heroKey !== key) { heroKey = key; heroSrc = null; reportShot = null; setHeroState('loading'); }
   const hadImage = el('hero').dataset.state === 'ready';
   if (!hadImage) setHeroState('loading');
   try {
@@ -146,6 +157,7 @@ async function captureHero(tab) {
     const [src, big] = await Promise.all([downscaleImage(raw, 1000), downscaleImage(raw, 2000)]);
     if (gen !== heroGen) return; // a newer analysis started meanwhile
     reportShot = big;
+    heroSrc = src;
     setHeroState('ready', src);
   } catch (err) {
     if (gen !== heroGen) return;
@@ -156,17 +168,85 @@ async function captureHero(tab) {
   }
 }
 
-async function analyzeActiveTab() {
+// ---- Sidebar: audited page vs. the page in front of you ----
+// Scorly lives in the browser's side panel (Chrome) / sidebar (Firefox), so
+// unlike a popup it stays open while the user switches tabs and navigates.
+// The audit on screen stays put: nothing re-runs on its own. When the active
+// tab shows a different page, a "Page changed" bar offers to audit it, and
+// the topbar's Re-audit button always audits whatever tab is in front.
+let panelWindowId = null;
+let analyzeGen = 0;
+let auditing = false;
+let audited = null; // { tabId, url } of the result on screen
+let autoAuditTabId = null; // first open on a still-loading tab: audit it once loaded
+
+function activeTabQuery() {
+  return panelWindowId != null
+    ? { active: true, windowId: panelWindowId }
+    : { active: true, currentWindow: true };
+}
+
+async function getActiveTab() {
+  try { const [tab] = await browserApi.tabs.query(activeTabQuery()); return tab || null; } catch (e) { return null; }
+}
+
+// Hash-only changes (#section) are the same page as far as an audit goes.
+function samePage(a, b) {
+  return !!a && !!b && a.split('#')[0] === b.split('#')[0];
+}
+
+function shortUrl(url) {
+  try { const u = new URL(url); return u.host + (u.pathname === '/' ? '' : u.pathname) + u.search; } catch (e) { return url; }
+}
+
+async function updatePageBar() {
+  const bar = el('pageChangedBar');
+  const tab = await getActiveTab();
+  const hide = () => bar.classList.add('hidden');
+  if (auditing || !tab || !tab.url) return hide();
+  if (audited && audited.tabId === tab.id && samePage(audited.url, tab.url)) return hide();
+  const restricted = scorlyIsRestrictedUrl(tab.url);
+  // With nothing audited the error pane already explains a restricted page.
+  if (restricted && !lastData) return hide();
+  const btn = el('pageChangedBtn');
+  bar.classList.remove('hidden');
+  bar.dataset.kind = restricted ? 'restricted' : 'changed';
+  el('pageChangedLabel').textContent = restricted ? "Can't audit this page" : (lastData ? 'Page changed' : 'Ready');
+  el('pageChangedUrl').textContent = restricted ? '' : shortUrl(tab.url);
+  el('pageChangedUrl').title = restricted ? '' : tab.url;
+  btn.classList.toggle('hidden', restricted);
+  btn.disabled = tab.status === 'loading';
+  btn.textContent = tab.status === 'loading' ? 'Loading…' : 'Audit this page';
+}
+
+// Audits the page in the active tab. auto: the first audit when the panel
+// opens, which waits for a still-loading page instead of reading it half-built.
+async function analyzeActiveTab({ auto = false } = {}) {
+  const gen = ++analyzeGen;
+  const tab = await getActiveTab();
+  if (gen !== analyzeGen) return;
+
+  if (!tab || !tab.url || scorlyIsRestrictedUrl(tab.url)) {
+    if (lastData) { updatePageBar(); return; } // keep the audit on screen
+    stopScoreTicker();
+    progressDone();
+    showError("Scorly can't audit this page (browser-internal or store page). Open a regular web page, then press Audit.");
+    return;
+  }
+
+  if (auto && tab.status === 'loading') {
+    autoAuditTabId = tab.id;
+    showLoading('Waiting for the page to finish loading…');
+    return;
+  }
+  autoAuditTabId = null;
+
+  auditing = true;
+  audited = { tabId: tab.id, url: tab.url };
+  el('pageChangedBar').classList.add('hidden');
   showLoading();
   progressStart();
   try {
-    const [tab] = await browserApi.tabs.query({ active: true, currentWindow: true });
-    if (!tab || !tab.url || scorlyIsRestrictedUrl(tab.url)) {
-      progressDone();
-      showError("This page can't be analyzed (browser-internal or store page).");
-      return;
-    }
-
     // Not awaited: the capture runs alongside the analysis and the banner
     // shimmers until it lands.
     captureHero(tab);
@@ -174,17 +254,22 @@ async function analyzeActiveTab() {
     // Two-phase render: paint everything the in-page analyzer returned the
     // moment it lands, while the origin checks (robots.txt, sitemap, favicon,
     // link targets) finish in the background and trigger a second render.
-    lastData = await scorlyAnalyzeTab(tab.id, {
-      onPartial: (data) => {
-        lastData = data;
+    // The audit is bound to tab.id, so it finishes even if the user switches
+    // tabs meanwhile; only a newer audit supersedes it.
+    const data = await scorlyAnalyzeTab(tab.id, {
+      onPartial: (partial) => {
+        if (gen !== analyzeGen) return;
+        lastData = partial;
         savedSnapshotId = null;
-        lastScoreResult = scorlyComputeScore(data);
+        lastScoreResult = scorlyComputeScore(partial);
         renderAll(true);
         startScoreTicker(lastScoreResult.overallScore);
         setAnalysisPending(true); // no partial snapshots: wait for full data
         progressPhase(92); // phase 2: network checks, the slow part
       },
     });
+    if (gen !== analyzeGen) return;
+    lastData = data;
     savedSnapshotId = null;
     lastScoreResult = scorlyComputeScore(lastData);
     lockInScore();
@@ -192,13 +277,33 @@ async function analyzeActiveTab() {
     setAnalysisPending(false);
     progressDone();
   } catch (err) {
+    if (gen !== analyzeGen) return;
     stopScoreTicker();
     progressDone();
     showError('Error analyzing page: ' + (err && err.message ? err.message : String(err)));
+  } finally {
+    if (gen === analyzeGen) { auditing = false; updatePageBar(); }
   }
 }
 
-function showLoading() {
+async function initPageWatch() {
+  try { panelWindowId = (await browserApi.windows.getCurrent()).id; } catch (e) { /* fall back to currentWindow */ }
+  let timer = null;
+  // Debounced: a navigation fires several events (url, loading, complete).
+  const refresh = () => { clearTimeout(timer); timer = setTimeout(updatePageBar, 150); };
+  const inOurWindow = (windowId) => panelWindowId == null || windowId === panelWindowId;
+
+  browserApi.tabs.onActivated.addListener(({ windowId }) => { if (inOurWindow(windowId)) refresh(); });
+  browserApi.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (!tab || !tab.active || !inOurWindow(tab.windowId)) return;
+    if (change.status === 'complete' && tabId === autoAuditTabId) { analyzeActiveTab({ auto: true }); return; }
+    if (change.url || change.status) refresh();
+  });
+  el('pageChangedBtn').addEventListener('click', () => analyzeActiveTab());
+}
+
+function showLoading(caption) {
+  el('loadingCaption').textContent = caption || 'Reading page…';
   el('loadingState').classList.remove('hidden');
   el('errorState').classList.add('hidden');
   el('mainContent').classList.add('hidden');
@@ -333,7 +438,7 @@ function initTheme() {
 // Compare
 // ---------------------------------------------------------------------------
 
-// The diff is far too wide for the popup, so the popup's job is only to
+// The diff is far too wide for the sidebar, so the sidebar's job is only to
 // capture a snapshot and hand off to compare.html in a full tab.
 async function refreshSnapCount() {
   const list = await scorlyLoadSnapshots();
@@ -370,7 +475,6 @@ function initCompare() {
     const id = await saveCurrentSnapshot();
     const url = browserApi.runtime.getURL('compare/compare.html') + (id ? '?a=' + encodeURIComponent(id) : '');
     await browserApi.tabs.create({ url });
-    window.close();
   });
 
   el('reportBtn').addEventListener('click', async () => {
@@ -378,7 +482,6 @@ function initCompare() {
     if (!id) return;
     if (reportShot) await scorlySaveShot(id, reportShot);
     await browserApi.tabs.create({ url: browserApi.runtime.getURL('compare/report.html') + '?snap=' + encodeURIComponent(id) });
-    window.close();
   });
 
   refreshSnapCount();
@@ -394,7 +497,6 @@ function initAgentButton() {
     e.preventDefault();
     const page = lastData && /^https?:/i.test(lastData.url) ? '?url=' + encodeURIComponent(lastData.url) : '';
     await browserApi.tabs.create({ url: browserApi.runtime.getURL('settings/agent.html') + page });
-    window.close();
   };
   el('agentBtn').addEventListener('click', open);
   el('aboutAgentRow').addEventListener('click', open);
@@ -449,6 +551,6 @@ document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initCompare();
   initAgentButton();
-  el('refreshBtn').addEventListener('click', analyzeActiveTab);
-  analyzeActiveTab();
+  el('refreshBtn').addEventListener('click', () => analyzeActiveTab());
+  initPageWatch().then(() => analyzeActiveTab({ auto: true }));
 });

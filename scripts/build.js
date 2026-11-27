@@ -49,8 +49,20 @@ for (const item of INCLUDE) {
   copyRecursive(path.join(ROOT, item), path.join(OUT_DIR, item));
 }
 
-// Firefox requires a stable add-on id; Chrome ignores browser_specific_settings
-// entirely, so a single manifest.json works for both stores unmodified.
+// The root manifest.json carries both browsers' sidebar keys so the repo
+// loads unpacked in either. Each package keeps only its own: Chrome's side
+// panel (side_panel + the sidePanel permission) or Firefox's sidebar_action,
+// so neither store's validator warns about the other's keys. Chrome ignores
+// browser_specific_settings, which Firefox needs for its stable add-on id.
+const outManifest = JSON.parse(JSON.stringify(manifest));
+if (BROWSER === 'chrome') {
+  delete outManifest.sidebar_action;
+} else {
+  delete outManifest.side_panel;
+  delete outManifest.minimum_chrome_version;
+  outManifest.permissions = outManifest.permissions.filter((p) => p !== 'sidePanel');
+}
+fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify(outManifest, null, 2) + '\n');
 
 execSync(`zip -r -X "${ZIP_PATH}" . -x '.DS_Store' -x '__MACOSX/*'`, {
   cwd: OUT_DIR,

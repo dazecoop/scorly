@@ -2,17 +2,17 @@
 
 html, body {
   margin: 0;
-  /* Wide enough for four export buttons to sit on one row without the
-     "Markdown" label wrapping. */
-  width: 500px;
+  /* Fills the browser's side panel / sidebar, whatever width the user has
+     dragged it to (Chrome's side panel is ~320px at its narrowest). */
+  width: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: 13px;
 }
 
-html, body { height: 600px; }
-#app { display: flex; flex-direction: column; height: 600px; max-height: 100vh; overflow: hidden; }
+html, body { height: 100%; }
+#app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 
 .topbar {
   display: flex;
@@ -76,6 +76,30 @@ html, body { height: 600px; }
 .agent-stop-btn:hover { border-color: var(--fail); }
 @keyframes agent-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .agent-strip-dot { animation: none !important; } }
+.reaudit-btn {
+  display: flex; align-items: center; gap: 5px;
+  font: inherit; font-size: 11.5px; font-weight: 700;
+  padding: 5px 10px; margin-left: 2px; border-radius: 8px; cursor: pointer;
+  color: var(--accent); background: var(--accent-soft); border: 1px solid transparent;
+}
+.reaudit-btn svg { width: 13px; height: 13px; }
+.reaudit-btn:hover { border-color: var(--accent); }
+
+/* "Page changed" bar: the tab in front isn't the page whose audit is shown. */
+.page-bar {
+  display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+  background: var(--accent-soft); border-bottom: 1px solid var(--accent);
+  font-size: 11.5px; flex-shrink: 0;
+}
+.page-bar[data-kind="restricted"] { background: var(--surface); border-bottom-color: var(--border); color: var(--text-muted); }
+.page-bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.page-bar-label { font-weight: 700; }
+.page-bar-url { color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.page-bar-btn {
+  font: inherit; font-size: 11px; font-weight: 700; padding: 5px 10px; border-radius: 7px; cursor: pointer;
+  color: #fff; background: var(--accent); border: 1px solid var(--accent); white-space: nowrap; flex-shrink: 0;
+}
+.page-bar-btn:disabled { opacity: 0.6; cursor: default; }
 .hidden { display: none !important; }
 
 .state-pane {
@@ -117,7 +141,7 @@ html, body { height: 600px; }
 .sk-btn { height: 30px; flex: 1; }
 .sk-tabs { height: 34px; }
 .sk-tile { height: 58px; flex: 1; }
-/* Same footprint as the live .hero, flush to the popup edges. */
+/* Same footprint as the live .hero, flush to the panel edges. */
 .sk-hero { height: 190px; margin: -12px -14px 0; border-radius: 0; }
 
 /* Waiting-state score ring: a short arc orbiting the track. The base
@@ -252,13 +276,15 @@ html, body { height: 600px; }
   font-weight: 700;
   font-size: 12px;
   padding: 9px 0;
+  min-width: 0;
+  white-space: nowrap;
   border-radius: 8px;
   cursor: pointer;
 }
 .export-btn:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 
 /* ---- Overview ---- */
-/* Page screenshot banner: full popup width (cancels the pane padding),
+/* Page screenshot banner: full panel width (cancels the pane padding),
    cropped to the top of the viewport and faded into the background so the
    score row reads as sitting on top of the page. */
 .hero {
@@ -314,6 +340,7 @@ html, body { height: 600px; }
 
 .compare-bar {
   display: flex;
+  flex-wrap: wrap; /* narrow sidebar: the snapshot count drops to its own line */
   align-items: center;
   gap: 6px;
   padding: 6px 12px 8px;

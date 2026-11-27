@@ -225,9 +225,32 @@ function renderOverview(data, scoreResult, opts) {
 
   el('scoreBars').innerHTML = categoryBarsHtml(categoryScores, { pending });
 
+  el('indexability').innerHTML = indexabilityHtml(data);
   el('serpPreview').innerHTML = serpPreviewHtml(data);
   el('statGrid').innerHTML = statGridHtml(data);
   el('allChecksPanel').innerHTML = renderGroupedChecks(scoreResult.allChecks, { showCategory: true, idPrefix: 'overview' });
+}
+
+// One-line verdict at the top of the overview: can this URL be indexed as
+// itself, and if not, every reason why.
+function indexabilityHtml(data) {
+  const v = scorlyIndexability(data);
+  if (v.state === 'unknown') return '';
+  if (v.state === 'pending') {
+    return '<div class="index-verdict" data-state="pending"><span class="index-dot"></span><div><div class="index-title">Checking indexability…</div></div></div>';
+  }
+  if (v.state === 'indexable') {
+    return '<div class="index-verdict" data-state="indexable"><span class="index-dot"></span><div><div class="index-title">Indexable</div><div class="index-why">No noindex, robots.txt block, error status or canonical elsewhere.</div></div></div>';
+  }
+  return `<div class="index-verdict" data-state="blocked"><span class="index-dot"></span><div><div class="index-title">Not indexable as this URL</div>${
+    v.reasons.map((r) => `<div class="index-why">Because ${escapeHtml(r)}.</div>`).join('')}</div></div>`;
+}
+
+// "301 → 301 → 200" for a checked URL with recorded hops.
+function hopChain(r) {
+  const codes = (r.hops || []).map((h) => h.status);
+  if (r.status != null) codes.push(r.status);
+  return codes.join(' → ');
 }
 
 function serpPreviewHtml(data) {
@@ -348,6 +371,8 @@ function headingsTabHtml(data, scoreResult) {
   if (!list.length) {
     html += `<div class="empty-state"><svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><div>No heading tags found</div></div>`;
   } else {
+    const outline = list.map((h) => '  '.repeat(h.level - 1) + 'H' + h.level + ' ' + (h.text || '(empty)')).join('\n');
+    html += `<div class="heading-tools"><button class="copy-outline-btn" data-copy="${escapeHtml(outline)}">Copy outline</button></div>`;
     html += '<div class="heading-list">' + list.map((h) => `
       <div class="heading-row" style="padding-left:${(h.level - 1) * 14}px">
         <span class="heading-level">H${h.level}</span>
@@ -355,7 +380,7 @@ function headingsTabHtml(data, scoreResult) {
       </div>
     `).join('') + '</div>';
   }
-  html += '<div class="panel-title">Checks</div>' + renderGroupedChecks(scoreResult.categories.content.filter((c) => ['h1', 'headings'].includes(c.id)));
+  html += '<div class="panel-title">Checks</div>' + renderGroupedChecks(scoreResult.categories.content.filter((c) => ['h1', 'headings', 'headingorder', 'dupheadings'].includes(c.id)));
   return html;
 }
 
@@ -388,7 +413,8 @@ function linksTabHtml(data) {
       html += '<p class="empty-note">Every checked internal link responds OK with no redirects.</p>';
     } else {
       html += '<div class="link-list">' + problems.map((r) => {
-        const label = r.skipped ? 'SKIPPED (time budget)' : r.error ? 'UNREACHABLE' : r.ok ? `${r.status} via redirect` : `HTTP ${r.status}`;
+        const label = r.skipped ? 'SKIPPED (time budget)' : r.error ? 'UNREACHABLE'
+          : (r.hops && r.hops.length) ? hopChain(r) : r.ok ? `${r.status} via redirect` : `HTTP ${r.status}`;
         const cls = r.skipped ? '' : (r.ok ? 'alt-ok' : 'alt-missing');
         return `<div class="link-row">
           <div class="link-text"><span class="image-alt ${cls}">${escapeHtml(label)}</span>${r.redirectedTo ? ` <span class="link-href">→ ${escapeHtml(truncate(r.redirectedTo, 70))}</span>` : ''}</div>
@@ -396,6 +422,16 @@ function linksTabHtml(data) {
         </div>`;
       }).join('') + '</div>';
     }
+  }
+
+  const jl = data.jsOnlyLinks;
+  if (jl && jl.count) {
+    html += `<div class="panel-title">Added by JavaScript (${jl.count} of ${jl.rendered} links)</div>
+      <p class="checks-intro">Not in the HTML the server sends, so only crawlers that run JavaScript find them.${jl.truncated ? ' The served HTML was too large to read in full; some of these may be false alarms.' : ''}</p>`;
+    html += '<div class="link-list">' + jl.list.map((x) => `<div class="link-row">
+        <div class="link-text">${escapeHtml(x.text || '(no anchor text)')}</div>
+        <div class="link-href">${escapeHtml(truncate(x.href, 90))}</div>
+      </div>`).join('') + (jl.count > jl.list.length ? `<p class="empty-note">…and ${jl.count - jl.list.length} more.</p>` : '') + '</div>';
   }
 
   html += '<div class="panel-title">Checks</div>';
@@ -435,6 +471,7 @@ function imagesTabHtml(data, opts) {
   let html = `<div class="tile-grid">
     <div class="tile"><div class="tile-num">${imgs.total}</div><div class="tile-label">Total</div></div>
     <div class="tile"><div class="tile-num">${imgs.missingAlt}</div><div class="tile-label">Missing alt</div></div>
+    ${imgs.broken != null ? `<div class="tile"><div class="tile-num" style="${imgs.broken ? 'color:var(--fail)' : ''}">${imgs.broken}</div><div class="tile-label">Broken</div></div>` : ''}
     <div class="tile"><div class="tile-num">${imgs.oversized != null ? imgs.oversized : '—'}</div><div class="tile-label">Oversized</div></div>
     <div class="tile"><div class="tile-num">${imgs.distorted != null ? imgs.distorted : '—'}</div><div class="tile-label">Distorted</div></div>
     <div class="tile"><div class="tile-num">${imgs.legacyFormat != null ? imgs.legacyFormat : '—'}</div><div class="tile-label">PNG/JPG/GIF</div></div>
@@ -456,6 +493,8 @@ function imagesTabHtml(data, opts) {
       if (img.loading) facts.push('loading=' + img.loading);
       if (img.fetchpriority) facts.push('priority=' + img.fetchpriority);
       const flags = [];
+      if (img.broken) flags.push('<span class="img-flag flag-fail">broken</span>');
+      if (img.bytes != null && img.bytes > 1024 * 1024) flags.push(`<span class="img-flag flag-warn">${(img.bytes / 1048576).toFixed(1)} MB</span>`);
       if (img.oversized) flags.push('<span class="img-flag flag-warn">oversized</span>');
       if (img.distorted) flags.push('<span class="img-flag flag-warn">distorted</span>');
       if (img.format && ['png', 'jpg', 'gif', 'bmp'].includes(img.format)) flags.push('<span class="img-flag flag-warn">WebP/AVIF candidate</span>');
@@ -1069,6 +1108,13 @@ function scorlyCopyText(text) {
 // to (compare has two), or null.
 function scorlyInitPanelInteractions(pageFor) {
   document.addEventListener('click', async (e) => {
+    const copyBtn = e.target.closest('.copy-outline-btn');
+    if (copyBtn) {
+      const original = copyBtn.textContent;
+      try { await scorlyCopyText(copyBtn.dataset.copy); copyBtn.textContent = 'Copied ✓'; } catch (err) { copyBtn.textContent = 'Copy failed'; }
+      setTimeout(() => { copyBtn.textContent = original; }, 1400);
+      return;
+    }
     const btn = e.target.closest('.ai-fix-btn');
     if (btn) {
       const page = pageFor(btn);
@@ -1111,7 +1157,7 @@ function scorlyPagePanels(data, score, opts) {
   const insights = scorlyComputeAiInsights(data, score);
   const ogPreview = getOgPreviewData(data);
   const tabs = [
-    ['overview', 'Overview', () => `
+    ['overview', 'Overview', () => `${indexabilityHtml(data)}
       <div class="panel"><div class="panel-title">SERP Preview</div><div class="serp-preview">${serpPreviewHtml(data)}</div></div>
       <div class="panel"><div class="panel-title">Quick Stats</div><div class="stat-grid">${statGridHtml(data)}</div></div>
       <div class="panel"><div class="panel-title">All Checks</div>${renderGroupedChecks(score.allChecks, { showCategory: true, idPrefix: idp + 'overview' })}</div>`],

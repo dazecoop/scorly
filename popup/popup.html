@@ -24,8 +24,9 @@
       <button id="themeBtn" class="icon-btn" title="Toggle theme">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       </button>
-      <button id="refreshBtn" class="icon-btn" title="Re-analyze">
+      <button id="refreshBtn" class="reaudit-btn" title="Audit the page in the current tab again">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        Re-audit
       </button>
     </div>
   </header>
@@ -35,6 +36,16 @@
     <span class="agent-strip-dot"></span>
     <span class="agent-strip-text" id="agentStripText"></span>
     <button id="agentStopBtn" class="agent-stop-btn" title="Close the agent's bridge now. It opens again on the agent's next audit; the switch stays on.">Stop</button>
+  </div>
+
+  <!-- The audit on screen stays put while you browse; this bar appears when
+       the tab in front shows a different page (see updatePageBar). -->
+  <div id="pageChangedBar" class="page-bar hidden" data-kind="changed">
+    <div class="page-bar-text">
+      <span class="page-bar-label" id="pageChangedLabel">Page changed</span>
+      <span class="page-bar-url" id="pageChangedUrl"></span>
+    </div>
+    <button id="pageChangedBtn" class="page-bar-btn">Audit this page</button>
   </div>
 
   <div id="loadingState" class="state-pane skeleton-pane">
@@ -179,6 +190,8 @@
         </div>
         <div class="score-bars" id="scoreBars"></div>
       </div>
+
+      <div id="indexability"></div>
 
       <div class="count-row" id="countRow">
         <button class="count-tile fail" data-target="group-fail" title="Jump to issues"><div class="count-num" id="issuesCount">0</div><div class="count-txt">Issues</div></button>

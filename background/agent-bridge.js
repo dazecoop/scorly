@@ -15,7 +15,7 @@
 
 if (typeof scorlyAnalyzeUrlInBackgroundTab === 'undefined' && typeof importScripts === 'function') {
   // Chrome service worker. Firefox lists these in manifest background.scripts.
-  importScripts('/popup/inpage-analyzer.js', '/popup/analyze.js');
+  importScripts('/popup/inpage-analyzer.js', '/popup/analyze.js', '/background/panel.js');
 }
 
 const agentApi = (typeof browser !== 'undefined') ? browser : chrome;

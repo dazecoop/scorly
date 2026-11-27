@@ -11,10 +11,14 @@ A free, open source browser extension that scores any page's on-page SEO in
 depth, shows how it will look when shared on social platforms, and diffs the
 version you're building against the one that's already live.
 
-Click the icon and Scorly reads the page you're already on — no URL to paste,
-no account, no subscription. Nothing leaves your browser except the requests
-the page itself would normally make (robots.txt, sitemap.xml, favicon), and
-nothing is sent to a remote server.
+Click the icon and Scorly opens in your browser's sidebar and audits the page
+you're already on — no URL to paste, no account, no subscription. The only
+requests it makes are to the site you're auditing (robots.txt, its sitemaps,
+the favicon, the page's own links), and nothing is sent to a remote server.
+
+The audit stays in the sidebar while you browse. Switch tabs or follow a link
+and a **Page changed** bar offers to audit the new page; **Re-audit** at the
+top runs the current tab again whenever you like.
 
 It works on `localhost` and private-network URLs too, where most SEO tools
 simply refuse to run.
@@ -57,7 +61,7 @@ press Save.
 The same audits the extension runs are available to AI coding agents over
 MCP, and to scripts and CI from a terminal. The audit and scoring code is the
 extension's own, loaded unchanged, so an agent sees exactly the verdicts the
-popup shows. The MCP server runs on your own computer: there's no Scorly
+sidebar shows. The MCP server runs on your own computer: there's no Scorly
 server, account or API key. The full guide is at
 [dazecoop.github.io/scorly/agents.html](https://dazecoop.github.io/scorly/agents.html).
 
@@ -82,7 +86,7 @@ afterwards; a new chat isn't enough.
 
 ### Use it
 
-The extension's **AI agents** page (robot icon in the popup) walks through
+The extension's **AI agents** page (robot icon in the sidebar) walks through
 setup, gives a prompt to test the install, and builds the prompt for you:
 the page to audit, an optional page to compare with, whether the agent should
 fix issues or only report them, and the project folder.
@@ -108,7 +112,7 @@ logins, so pages behind sign-in work too:
   it, only the extension and local programs.
 - The extension looks for the bridge every 30 seconds while the switch is on.
   Each audit runs in a background tab that closes when it's done.
-- While it's connected, the popup shows a strip with a **Stop** button.
+- While it's connected, the sidebar shows a strip with a **Stop** button.
 - It's off by default, can be limited to localhost URLs, and the port can be
   changed (`SCORLY_PORT`).
 
@@ -134,6 +138,32 @@ Works in CI.
 broken into 9 categories — Technical, Content, Perf, Schema, Security,
 Mobile, Accessibility, AI Visibility, E-E-A-T — each with its own bar, so you can see
 exactly which part of the page is dragging the score down.
+
+**Says whether the page can be indexed at all.** The Overview opens with a
+verdict, *Indexable* or *Not indexable*, and names the reason: `noindex` in
+the robots meta tag or an `X-Robots-Tag` header, a robots.txt rule that blocks
+the URL, a status other than 200, or a canonical pointing at another URL.
+robots.txt is matched the way Google matches it: the `Googlebot` group if
+there is one, the longest rule wins, `Allow` wins a tie, and `*` and `$`
+wildcards work.
+
+**Follows the signals instead of only reading them.** Scorly requests what the
+page's tags point at and checks they hold up:
+
+- the canonical URL answers 200 without redirecting, and isn't `noindex`
+- each `hreflang` alternate links back to this page
+- the page is listed in the sitemap, including sitemap indexes and `.gz` files
+- internal links resolve without redirects, with every hop shown
+  (`301 → 302 → 200`)
+- links that only exist after JavaScript runs, so a crawler reading the HTML
+  as served never sees them, are listed under **Added by JavaScript**
+
+It only follows URLs on the same site as the page.
+
+**Catches the small things.** Broken images and images over 1 MB, the same
+anchor text pointing at different URLs, skipped heading levels and duplicate
+headings. **Copy outline** on the H Tags tab copies the heading structure as an
+indented list.
 
 **Explains every check.** 15 tabs of detail: Overview with a SERP preview,
 AI Insights, Meta, Content (readability and grade level, word/sentence stats, top keywords and phrases),
@@ -201,7 +231,7 @@ instead of penalizing a page that was never meant to have a certificate yet.
 side-by-side scores, every check whose verdict changed, and word-level diffs
 of all the page's text and tags.
 
-**Exports what it finds.** PDF, CSV, JSON or Markdown, from the popup's
+**Exports what it finds.** PDF, CSV, JSON or Markdown, from the sidebar's
 footer bar or the compare view's Export menu — all generated locally, PDF via
 a bundled copy of jsPDF, no network call involved.
 
@@ -248,6 +278,17 @@ toggle.
 - **Chrome, Edge, Brave** — [Chrome Web Store](https://chrome.google.com/webstore/detail/kkeiigabedjkjpmegfppoanfeglkgcfh)
 - **Firefox** — [Firefox Add-ons](https://addons.mozilla.org/addon/scorly-seo-score-og-preview/)
 
+### Opening Scorly
+
+Click the toolbar icon to open Scorly in the sidebar, and use the sidebar's
+close button to close it. Chrome needs version 116 or later for the side
+panel.
+
+Chrome puts its side panel on the right; you can change that under
+**Settings → Appearance → Side panel position**. Firefox shows sidebars on the
+left by default, and its sidebar settings can move them to the right.
+Extensions can't choose the side themselves.
+
 ### Chrome / Edge / Brave, from source
 
 1. Go to `chrome://extensions`.
@@ -261,6 +302,11 @@ toggle.
 2. Click **Load Temporary Add-on…** and select `manifest.json` in this
    folder (or `dist/firefox` after running `npm run build:firefox`).
 
+   Loading this folder's `manifest.json` shows two warnings about
+   `sidePanel` and `side_panel`. Those are Chrome's sidebar settings, which
+   the root manifest carries so either browser can load it; Firefox ignores
+   them. `dist/firefox` has them removed.
+
    Temporary add-ons are removed when Firefox closes. For a permanent
    install, use the signed build on
    [Firefox Add-ons](https://addons.mozilla.org/addon/scorly-seo-score-og-preview/).
@@ -268,13 +314,21 @@ toggle.
 ## How it works
 
 - **No content script runs on every page load.** Analysis happens on demand
-  (`chrome.scripting.executeScript`) only when you open the popup, so there's
-  no background overhead and no always-on access to pages you're not
-  inspecting. The background worker only does anything while **Let AI agents
+  (`chrome.scripting.executeScript`): once when you open the sidebar, then
+  only when you press **Audit this page** or **Re-audit**. There's no
+  background overhead and no always-on access to pages you're not inspecting.
+  While the sidebar is open it watches which page the active tab shows (its
+  address and load state, nothing more) so it can tell you the page changed. The background worker only does anything while **Let AI agents
   use Scorly** is on, and then only audits the URLs an agent on this computer
   asks for.
 - `robots.txt`, `sitemap.xml` and `llms.txt` are checked with same-origin
-  `fetch()` calls made from the popup, to the site you're already looking at.
+  `fetch()` calls made from the sidebar, to the site you're already looking at.
+  So are the canonical URL, `hreflang` alternates (up to 12), the sitemaps
+  robots.txt lists (up to 15 files) and the page's internal links, but only
+  when they're on the same site.
+- **Redirect hops** come from a passive `webRequest.onBeforeRedirect`
+  listener filtered to `tabId: -1`, which is the extension's own requests.
+  It can't block or change anything and never sees the pages you browse.
 - **The page's own URL is requested once more**, because an extension cannot
   see response headers any other way. That one response does double duty: its
   headers give the security checks (HSTS, CSP, X-Frame-Options) and its body
@@ -303,16 +357,18 @@ toggle.
 ```
 manifest.json
 popup/
-  popup.html           UI markup — 13 tabs + compare bar + export footer + AI-agent strip
+  popup.html           Sidebar UI markup — 15 tabs + page-changed bar + compare bar + export footer
+                       + AI-agent strip (the same page is Chrome's side panel and Firefox's sidebar)
   theme.css            Design tokens (light + dark), shared with the compare view
-  popup.css            Popup styling
-  popup.js             Orchestration: analyze, wire up tabs/buttons
+  popup.css            Sidebar styling
+  popup.js             Orchestration: audit the active tab, watch for tab changes, wire up tabs/buttons
   inpage-analyzer.js   Function injected into the page to extract all SEO/content/perf/security data,
                        including the AI-writing and generated-build signal counts
   analyze.js           Shared capture step: run the analyzer in a tab, add robots/sitemap/favicon
-                       checks and read the page's served HTML + response headers
+                       checks, read the page's served HTML + response headers, and follow the
+                       canonical, hreflang, sitemap and link targets (same site only)
   snapshots.js         Local snapshot store (chrome.storage.local) for the compare view
-  agent-names.js       MCP client ids → app names, shared by the popup strip and the AI agents page
+  agent-names.js       MCP client ids → app names, shared by the sidebar strip and the AI agents page
   scoring.js           Turns extracted data into 9 category scores + a severity-tagged checklist,
                        plus the AI Visibility breakdown and the AI-copy / vibe-code detectors
   render.js            All DOM rendering for every tab
@@ -325,6 +381,7 @@ compare/
   compare.js           Compare-view controller and renderers
   export-diff.js       PDF / CSV / JSON / Markdown export of a comparison
 background/
+  panel.js             Opens the sidebar from the toolbar icon (Chrome side panel / Firefox sidebar)
   agent-bridge.js      Opt-in link to a local AI agent: runs audits it requests in a background tab
 settings/
   agent.html/.js/.css  AI agents page: switch, live status + Stop, setup detection, test prompt,
